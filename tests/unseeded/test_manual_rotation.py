@@ -153,7 +153,7 @@ def test_rotate_key_on_demand_hits_limit_25(kms_client) -> None:
     if kms_client.is_real_kms():
         time.sleep(65)
     code, resp = kms_client.post("RotateKeyOnDemand", {"KeyId": key_id})
-    assert code != 200
+    assert code == 400
     assert isinstance(resp, dict)
     assert resp.get("__type") == "LimitExceededException"
 

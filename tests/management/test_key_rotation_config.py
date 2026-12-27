@@ -89,6 +89,6 @@ def test_enable_rotation_on_asymmetric_key_fails(kms_client) -> None:
         "EnableKeyRotation",
         {"KeyId": key_id},
     )
-    assert code != 200
+    assert code == 400
     assert isinstance(content, dict)
-    assert "__type" in content
+    assert content.get("__type") == "UnsupportedOperationException"

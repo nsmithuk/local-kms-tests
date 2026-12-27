@@ -59,7 +59,7 @@ def test_create_key_missing_key_usage_should_fail(kms_client, key_spec):
         },
     )
 
-    assert code != 200, f"Expected failure when KeyUsage missing for {key_spec}, got {code} {content}"
+    assert code == 400, f"Expected failure when KeyUsage missing for {key_spec}, got {code} {content}"
 
 
 @pytest.mark.parametrize("key_spec,key_usage", INVALID_KEY_USAGE_CASES)
@@ -74,4 +74,4 @@ def test_create_key_invalid_key_usage_should_fail(kms_client, key_spec, key_usag
             "KeyUsage": key_usage,
         },
     )
-    assert code != 200, f"Expected failure for {key_spec} + {key_usage}, got {code} {content}"
+    assert code == 400, f"Expected failure for {key_spec} + {key_usage}, got {code} {content}"

@@ -11,6 +11,8 @@ from cryptography.hazmat.primitives import hashes, hmac, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
 from cryptography.hazmat.primitives.keywrap import aes_key_wrap_with_padding
 
+from tests.helpers import assert_client_error
+
 
 WrappingAlgorithm = Literal[
     "RSAES_OAEP_SHA_1",
@@ -618,7 +620,7 @@ def test_import_key_material_reimport_semantics(
         plaintext_key_material=wrong_plaintext,
     )
 
-    wrong_code, _ = _import_key_material(
+    wrong_code, wrong_content = _import_key_material(
         kms_client,
         key_id=key_id,
         import_token_b64=import_token_b64,
@@ -628,7 +630,7 @@ def test_import_key_material_reimport_semantics(
         import_type="EXISTING_KEY_MATERIAL" if key_spec == "SYMMETRIC_DEFAULT" else None,
         key_material_id=key_material_id if key_spec == "SYMMETRIC_DEFAULT" else None,
     )
-    assert wrong_code != 200
+    assert_client_error(wrong_code, wrong_content, "IncorrectKeyMaterialException")
 
     # -------------------------
     # Correct re-import (must succeed) + set expiry (< 365 days)
@@ -799,3 +801,109 @@ def test_import_key_material_expiry(kms_client) -> None:
     code, content = kms_client.post("DescribeKey", {"KeyId": key_id})
     assert code == 200
     assert content["KeyMetadata"]["KeyState"] == "PendingImport"
+
+
+def test_pending_import_key_cannot_be_enabled(kms_client):
+    key_id = _create_external_key(
+        kms_client, key_spec="SYMMETRIC_DEFAULT", key_usage="ENCRYPT_DECRYPT"
+    )
+    code, content = kms_client.post("EnableKey", {"KeyId": key_id})
+    assert_client_error(code, content, "KMSInvalidStateException")
+
+    code, content = kms_client.post("DescribeKey", {"KeyId": key_id})
+    assert code == 200, content
+    assert content["KeyMetadata"]["KeyState"] == "PendingImport"
+    assert content["KeyMetadata"]["Enabled"] is False
+
+
+def test_pending_import_key_cannot_be_used(kms_client):
+    key_id = _create_external_key(
+        kms_client, key_spec="SYMMETRIC_DEFAULT", key_usage="ENCRYPT_DECRYPT"
+    )
+    code, content = kms_client.post(
+        "Encrypt", {"KeyId": key_id, "Plaintext": b64encode(b"test").decode("ascii")}
+    )
+    assert_client_error(code, content, "KMSInvalidStateException")
+
+
+@pytest.mark.parametrize(
+    "key_spec,material_spec",
+    [
+        pytest.param("RSA_2048", "ECC_NIST_P256", id="ec-into-rsa"),
+        pytest.param("RSA_4096", "RSA_2048", id="rsa-wrong-size"),
+        pytest.param("ECC_NIST_P256", "ECC_NIST_P384", id="ec-wrong-curve"),
+    ],
+)
+def test_import_rejects_incompatible_key_material(kms_client, key_spec, material_spec):
+    key_id = _create_external_key(kms_client, key_spec=key_spec, key_usage="SIGN_VERIFY")
+    if material_spec.startswith("RSA"):
+        private_key = rsa.generate_private_key(
+            public_exponent=65537, key_size=_rsa_bits_for_key_spec(material_spec)
+        )
+    else:
+        private_key = ec.generate_private_key(_ecc_curve_for_key_spec(material_spec))
+
+    plaintext = private_key.private_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    algorithm = "RSA_AES_KEY_WRAP_SHA_256"
+    token, public_key = _get_import_params(
+        kms_client, key_id=key_id, wrapping_key_spec="RSA_2048", wrapping_algorithm=algorithm
+    )
+    encrypted = _wrap_key_material(
+        wrapping_pubkey_der=public_key,
+        wrapping_algorithm=algorithm,
+        plaintext_key_material=plaintext,
+    )
+    code, content = _import_key_material(
+        kms_client, key_id=key_id, import_token_b64=token, encrypted_key_material=encrypted
+    )
+    assert_client_error(code, content, "InvalidCiphertextException")
+
+    code, content = kms_client.post("DescribeKey", {"KeyId": key_id})
+    assert code == 200, content
+    assert content["KeyMetadata"]["KeyState"] == "PendingImport"
+
+
+def test_import_rejects_token_for_different_key(kms_client):
+    key_id = _create_external_key(
+        kms_client, key_spec="SYMMETRIC_DEFAULT", key_usage="ENCRYPT_DECRYPT"
+    )
+    other_key_id = _create_external_key(
+        kms_client, key_spec="SYMMETRIC_DEFAULT", key_usage="ENCRYPT_DECRYPT"
+    )
+    algorithm = "RSAES_OAEP_SHA_256"
+    token, public_key = _get_import_params(
+        kms_client, key_id=other_key_id, wrapping_key_spec="RSA_2048", wrapping_algorithm=algorithm
+    )
+    encrypted = _wrap_key_material(
+        wrapping_pubkey_der=public_key,
+        wrapping_algorithm=algorithm,
+        plaintext_key_material=os.urandom(32),
+    )
+    code, content = _import_key_material(
+        kms_client, key_id=key_id, import_token_b64=token, encrypted_key_material=encrypted
+    )
+    assert_client_error(code, content, "InvalidImportTokenException")
+
+
+def test_import_rejects_corrupted_wrapped_material(kms_client):
+    key_id = _create_external_key(
+        kms_client, key_spec="SYMMETRIC_DEFAULT", key_usage="ENCRYPT_DECRYPT"
+    )
+    algorithm = "RSAES_OAEP_SHA_256"
+    token, public_key = _get_import_params(
+        kms_client, key_id=key_id, wrapping_key_spec="RSA_2048", wrapping_algorithm=algorithm
+    )
+    encrypted = _wrap_key_material(
+        wrapping_pubkey_der=public_key,
+        wrapping_algorithm=algorithm,
+        plaintext_key_material=os.urandom(32),
+    )
+    corrupted = encrypted[:-1] + bytes([encrypted[-1] ^ 1])
+    code, content = _import_key_material(
+        kms_client, key_id=key_id, import_token_b64=token, encrypted_key_material=corrupted
+    )
+    assert_client_error(code, content, "InvalidCiphertextException")

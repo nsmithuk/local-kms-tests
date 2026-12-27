@@ -1,6 +1,6 @@
 pytest
 requests
-aws-requests-auth
+requests-aws4auth>=1.4.0
 pyasn1
 pyasn1-modules
 mldsa-mu

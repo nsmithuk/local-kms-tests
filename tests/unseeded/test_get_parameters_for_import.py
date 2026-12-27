@@ -33,3 +33,16 @@ def test_get_parameters_for_import_returns_wrapping_material(kms_client) -> None
     public_key_der = b64decode(content["PublicKey"])
     wrapping_key = load_der_public_key(public_key_der)
     assert wrapping_key is not None
+
+
+def test_get_parameters_for_import_rejects_aws_kms_key(kms_client, rsa_signing_key):
+    code, content = kms_client.post(
+        "GetParametersForImport",
+        {
+            "KeyId": rsa_signing_key["KeyId"],
+            "WrappingKeySpec": "RSA_2048",
+            "WrappingAlgorithm": "RSA_AES_KEY_WRAP_SHA_256",
+        },
+    )
+    assert code == 400, content
+    assert content.get("__type") == "UnsupportedOperationException"

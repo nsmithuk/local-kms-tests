@@ -34,3 +34,15 @@ def validate_error_response(response, error_type, error_message_expression):
         return False
 
     return True
+
+
+def assert_client_error(code, content, error_type=None):
+    """Require a KMS JSON client error, with the exact exception when known."""
+    assert code == 400, f"Expected HTTP 400, got {code}: {content}"
+    assert isinstance(content, dict), content
+    assert isinstance(content.get("__type"), str) and content["__type"], content
+    # AWS can omit the message entirely, for example on InvalidCiphertextException.
+    if "message" in content:
+        assert isinstance(content["message"], str), content
+    if error_type is not None:
+        assert content["__type"] == error_type, content

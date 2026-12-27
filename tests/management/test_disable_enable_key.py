@@ -24,7 +24,8 @@ def test_disable_key_prevents_usage(kms_client) -> None:
             "Plaintext": b64encode(b"test").decode("ascii"),
         },
     )
-    assert code != 200
+    assert code == 400
+    assert content.get("__type") == "DisabledException"
 
 
 def test_enable_key_after_disable(kms_client) -> None:

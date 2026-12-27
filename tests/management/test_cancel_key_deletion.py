@@ -1,3 +1,4 @@
+import time
 from base64 import b64encode, b64decode
 
 
@@ -30,14 +31,29 @@ def test_cancel_key_deletion_restores_key(kms_client) -> None:
     assert code == 200
 
     plaintext = b"cancel deletion test"
-    code, content = kms_client.post(
-        "Encrypt",
-        {
-            "KeyId": key_id,
-            "Plaintext": b64encode(plaintext).decode("ascii"),
-        },
-    )
-    assert code == 200
+    payload = {
+        "KeyId": key_id,
+        "Plaintext": b64encode(plaintext).decode("ascii"),
+    }
+
+    # AWS may still see the pending-deletion or disabled state after EnableKey.
+    deadline = time.monotonic() + 30
+    while True:
+        code, content = kms_client.post("Encrypt", payload)
+        if not kms_client.is_real_kms() or code != 400 or not isinstance(content, dict):
+            break
+
+        error_type = content.get("__type")
+        message = str(content.get("message", "")).lower()
+        stale_state = error_type == "DisabledException" or (
+            error_type == "KMSInvalidStateException" and "pending deletion" in message
+        )
+        if not stale_state or time.monotonic() >= deadline:
+            break
+
+        time.sleep(1)
+
+    assert code == 200, content
     assert len(content.get("CiphertextBlob", "")) > 0
 
     code, content = kms_client.post(
@@ -57,6 +73,6 @@ def test_cancel_key_deletion_on_enabled_key_fails(kms_client) -> None:
     key_id = content["KeyMetadata"]["KeyId"]
 
     code, content = kms_client.post("CancelKeyDeletion", {"KeyId": key_id})
-    assert code != 200
+    assert code == 400
     assert isinstance(content, dict)
-    assert "__type" in content
+    assert content.get("__type") == "KMSInvalidStateException"
